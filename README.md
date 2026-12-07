@@ -215,10 +215,10 @@ See [docs/tuning.md](docs/tuning.md).
 - **Time what the model runs.** The first tuning run made GPT-2 on the CPU
   slower (56.6 ms tuned against 47.4 untuned), because kernels timed alone
   disagreed with the same kernels inside the model. Two things differed:
-  the timing harness handled a weight like any other input, prepared on
-  every call and warm in the caches, while a model prepares each weight
-  once and streams it from memory; and macOS moved busy SME worker threads
-  to the efficiency cores, where a spinning worker stayed.
+  the timing harness reused one weight buffer call after call, warm in the
+  caches, while a model reads each of its many weights from memory; and
+  macOS moved busy SME worker threads to the efficiency cores, where a
+  spinning worker stayed.
   - Idle workers now sleep, iterations are claimed dynamically, and a
     worker woken on an efficiency core leaves the loop to the others.
   - Kernels are timed with cold, pre-packed weights, as a model run reads
