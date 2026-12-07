@@ -260,7 +260,7 @@ of minutes).
   outputs against ONNX Runtime.
 - CI runs the suite on Ubuntu (the portable C target) and macOS (NEON and
   Metal). GitHub's macOS runners have no SME, so the 90 SME tests skip
-  there and run only on an M4.
+  there and run only locally on an M4.
 
 ## Repository layout
 
