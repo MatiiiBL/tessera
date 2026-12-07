@@ -55,7 +55,7 @@ better.
 |---|---|
 | GPU | Fastest system on all four models: 1.13x the best baseline on ResNet-50, 1.40x on MobileNetV2, 1.44x on BERT, 1.56x on GPT-2 |
 | CPU | Faster than ONNX Runtime on ResNet-50 (1.05x), MobileNetV2 (1.13x) and BERT (1.22x); slower on GPT-2 (0.93x) |
-| Accuracy | Every output within 3e-6 of ONNX Runtime, relative to the output's largest magnitude; the image models pick the same top-1 class on all 16 test images |
+| Accuracy | Every output within 3e-6 of ONNX Runtime, relative to the output's largest magnitude; the image models pick the same top-1 class as ONNX Runtime on all 16 test inputs (seeded random images, not photos) |
 | Autotuning | 0.99 to 1.58x per model over the templates' defaults: 1.58x on ResNet-50 on Metal, no gain on GPT-2 on the CPU. 25,651 measurements are committed as logs |
 | Search | Model-guided search reaches 0.97 to 0.99 of the optimum of synthetic tasks in 256 trials, random search 0.83 to 0.88; on four real tasks (96 trials) it is clearly ahead on one, level within noise on two and behind on one |
 | Fusion | 37 to 53% as many kernels and 23 to 43% fewer bytes moved; faster on every model on Metal |
