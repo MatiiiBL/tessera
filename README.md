@@ -75,9 +75,9 @@ Requires an Apple-silicon Mac with the Command Line Tools
 (`xcode-select --install`, for clang), Python 3.12+ and
 [uv](https://docs.astral.sh/uv/). The `c:sme` target needs SME, which
 Apple silicon has from the M4 on; on an M1 to M3, use `c:neon`, or leave
-out `--target` to get the best CPU target of the machine. On Linux, the
-portable C target (`c:generic`) and the tests run, but SME and Metal do
-not.
+out `--target` to get the best CPU target of the machine. On Linux, with
+clang installed, the portable C target (`c:generic`) and the tests run,
+but SME and Metal do not.
 
 `make models` installs the `bench` dependency group (PyTorch, torchvision,
 transformers, ONNX Runtime), downloads the pretrained weights once and
