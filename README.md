@@ -19,7 +19,9 @@ The design follows TVM's TensorIR:
 Everything from the ONNX importer to the code generators is written from
 scratch in Python, plus about 1,600 lines of C and Objective-C. It runs on
 a stock Mac: clang from the Command Line Tools, and Metal shaders compiled
-at run time, so Xcode is not needed.
+at run time, so Xcode is not needed. It is a research compiler rather than
+a production runtime: batch 1, float32 and static shapes, with tuning logs
+made on one M4 (see [Limitations](#limitations)).
 
 ```mermaid
 flowchart LR
@@ -131,6 +133,8 @@ kind (elementwise, broadcast, injective, reduction, anchor or opaque).
   behind it (epilogue). Cheap producers are duplicated into each consumer
   rather than written to memory.
 - A best-fit planner places every intermediate in one arena by liveness.
+
+![Intermediate tensors and arena size per model](results/graph/memory.svg)
 
 See [docs/graph.md](docs/graph.md).
 
