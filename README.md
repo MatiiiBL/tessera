@@ -69,14 +69,22 @@ for the method.
 
 ## Quick start
 
-Requires an Apple-silicon Mac with Python 3.12+ and
-[uv](https://docs.astral.sh/uv/). On Linux, the portable C target
-(`c:generic`) and the tests run, but SME and Metal do not.
+Requires an Apple-silicon Mac with the Command Line Tools
+(`xcode-select --install`, for clang), Python 3.12+ and
+[uv](https://docs.astral.sh/uv/). The `c:sme` target needs SME, which
+Apple silicon has from the M4 on; on an M1 to M3, use `c:neon`, or leave
+out `--target` to get the best CPU target of the machine. On Linux, the
+portable C target (`c:generic`) and the tests run, but SME and Metal do
+not.
+
+`make models` installs the `bench` dependency group (PyTorch, torchvision,
+transformers, ONNX Runtime), downloads the pretrained weights once and
+writes about 1.2 GB of ONNX files to `data/models/`.
 
 ```sh
 git clone https://github.com/MatiiiBL/tessera && cd tessera
 uv sync
-make models    # export ResNet-50, MobileNetV2, BERT and GPT-2 to ONNX (downloads the weights once)
+make models    # export ResNet-50, MobileNetV2, BERT and GPT-2 to ONNX
 
 # Compile and run a model, checking the result against the reference interpreter.
 uv run tessera run data/models/resnet50.onnx --target metal --check
@@ -91,7 +99,7 @@ uv run tessera inspect data/models/resnet50.onnx --stage code --target metal
 uv run tessera profile data/models/mobilenet_v2.onnx --target c:sme
 uv run tessera tune data/models/mobilenet_v2.onnx --target c:sme --trials 300 --log my-tuning.jsonl
 uv run tessera run data/models/mobilenet_v2.onnx --target c:sme --log my-tuning.jsonl
-uv run --group bench tessera bench models
+uv run --group bench tessera bench models   # several minutes; rewrites results/models.md and .json
 ```
 
 From Python:
