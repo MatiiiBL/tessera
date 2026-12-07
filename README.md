@@ -37,8 +37,10 @@ flowchart LR
 ## Results
 
 Batch-1 float32 latency on an Apple M4 (4 performance cores, 10-core GPU,
-16 GB), median of at least 50 runs with nothing else running. Times are in
-milliseconds; lower is better.
+16 GB), median of at least 50 runs with nothing else running. ONNX Runtime
+runs with all graph optimizations and PyTorch eagerly (no `torch.compile`),
+both with their default thread counts. Times are in milliseconds; lower is
+better.
 
 | model | ONNX Runtime CPU | PyTorch CPU | PyTorch MPS | Tessera CPU (`c:sme`) | Tessera GPU (`metal`) |
 |---|---|---|---|---|---|
@@ -52,7 +54,8 @@ milliseconds; lower is better.
 | GPU | Fastest system on all four models: 1.13x the best baseline on ResNet-50, 1.40x on MobileNetV2, 1.44x on BERT, 1.56x on GPT-2 |
 | CPU | Faster than ONNX Runtime on ResNet-50 (1.05x), MobileNetV2 (1.13x) and BERT (1.22x); slower on GPT-2 (0.93x) |
 | Accuracy | Every output within 3e-6 of ONNX Runtime, relative to the output's largest magnitude; the image models pick the same top-1 class on all 16 test images |
-| Autotuning | Up to 1.58x per model over the templates' defaults (ResNet-50 on Metal). 25,651 measurements are committed as logs |
+| Autotuning | 0.99 to 1.58x per model over the templates' defaults: 1.58x on ResNet-50 on Metal, no gain on GPT-2 on the CPU. 25,651 measurements are committed as logs |
+| Search | Model-guided search reaches 0.97 to 0.99 of the optimum of synthetic tasks in 256 trials, random search 0.83 to 0.88; on four real tasks (96 trials) it is clearly ahead on one, level within noise on two and behind on one |
 | Fusion | 37 to 53% as many kernels and 23 to 43% fewer bytes moved; faster on every model on Metal |
 | Memory planning | One arena 3.9 to 31x smaller than the intermediate tensors it holds (BERT: 2.3 MiB for 72.1 MiB) |
 | Kernels | SME GEMM 1.16 to 1.47x Accelerate on the transformer layers' shapes; Metal GEMM within 3% of MPS at 2048³ |
@@ -60,7 +63,8 @@ milliseconds; lower is better.
 
 The full tables have percentiles, untuned rows, a NEON-only CPU target and
 every ablation: [results/models.md](results/models.md), kernel throughput
-in [results/ops.md](results/ops.md), and [docs/evaluation.md](docs/evaluation.md)
+in [results/ops.md](results/ops.md), the search comparison in
+[results/tuning.md](results/tuning.md), and [docs/evaluation.md](docs/evaluation.md)
 for the method.
 
 ## Quick start
@@ -110,7 +114,7 @@ to its template's default configuration.
 
 **Graph.** The ONNX importer maps 82 ONNX operators onto 50 internal ones.
 Each internal operator has shape inference, a NumPy reference and a fusion
-kind (elementwise, broadcast, injective, reduction, anchor).
+kind (elementwise, broadcast, injective, reduction, anchor or opaque).
 - Optimization passes fold BatchNorm into convolutions, recognize LayerNorm
   and GELU patterns, move images to NHWC with HWIO weights, and remove
   common subexpressions and dead code.
@@ -134,17 +138,21 @@ original. See [docs/tir.md](docs/tir.md).
 
 `tessera inspect --stage tir` prints the schedule each kernel got. Here is
 an excerpt for a tuned ResNet-50 convolution on Metal (the ReLU epilogue is
-inlined into the tile's write-back):
+inlined into the tile's write-back; `...` marks omitted lines):
 
 ```
-# layer1_layer1_0_conv2_Conv: conv2d:2dbf9e66c8b71376, tuned config {'strategy': 'simdgroup', 'simd_k': 32, ...}
+# layer1_layer1_0_conv2_Conv: conv2d:2dbf9e66c8b71376, tuned config {..., 'simd_groups': (1, 1), 'simd_k': 32, 'simd_tiles': (1, 8), 'strategy': 'simdgroup', ...}
 #   split(ow, [None, 1, 8]) -> [ow_0, ow_1, ow_2]
 #   split(o, [None, 1, 64]) -> [o_0, o_1, o_2]
+#   ...
 #   reorder([n, oh, ow_0, o_0, ow_1, o_1, kh, kw, ic_0, ow_2, o_2, ic_1])
+#   ...
 #   bind(o_0, 'threadgroup.x')
+#   ...
 #   cache_write('layer1_layer1_0_conv2_Conv', 0, 'shared') -> 'layer1_layer1_0_conv2_Conv_shared'
 #   reverse_compute_at('layer1_layer1_0_conv2_Conv_shared', o_1)
 #   reverse_compute_inline('layer1_layer1_0_relu_1_Relu')
+#   ...
 ```
 
 **C backend.** Generates C11 that clang compiles into one library per
@@ -170,9 +178,10 @@ command buffer. See [docs/metal.md](docs/metal.md).
   million configurations in all on `c:sme` and 420 million on Metal.
 - **Search.** An evolutionary search proposes candidates. A gradient-boosted
   cost model (written in NumPy, trained on loop-nest features) ranks them.
-- **Measurement.** Candidates compile in parallel processes and are
-  measured one at a time in separate processes with timeouts, so a crash or
-  hang costs one candidate.
+- **Measurement.** Candidates compile in parallel worker processes, then
+  are timed one at a time in a separate measurement process. A worker that
+  crashes or passes its timeout is replaced, so a bad candidate costs one
+  measurement.
 - **Validation.** After the search, the best configurations are re-measured
   against the default in alternation, then once more inside the compiled
   models. A configuration that is not faster in the model is not used.
@@ -192,9 +201,12 @@ See [docs/tuning.md](docs/tuning.md).
   parallelism. Without schedules, the C code is 28 to 417x slower;
   without SME, 2.2 to 2.9x slower on three of the four models.
 - **Time what the model runs.** The first tuning run made GPT-2 on the CPU
-  slower, because timings taken alone disagreed with times inside the
-  model. The main cause was thread placement: macOS moved busy SME worker
-  threads to the efficiency cores, and a spinning worker stayed there.
+  slower (56.6 ms tuned against 47.4 untuned), because kernels timed alone
+  disagreed with the same kernels inside the model. Two things differed:
+  the timing harness handled a weight like any other input, prepared on
+  every call and warm in the caches, while a model prepares each weight
+  once and streams it from memory; and macOS moved busy SME worker threads
+  to the efficiency cores, where a spinning worker stayed.
   - Idle workers now sleep, iterations are claimed dynamically, and a
     worker woken on an efficiency core leaves the loop to the others.
   - Kernels are timed with cold, pre-packed weights, as a model run reads
@@ -205,7 +217,8 @@ See [docs/tuning.md](docs/tuning.md).
   into the output projection made that kernel 3x slower than its unfused
   parts: its operand was no longer a plain matrix, so the microkernel
   could not apply. A lowering option now gives such an operand its own
-  block, which the backends compute once per element into fast memory.
+  block, which the backends compute once per element before the product
+  (on Metal, into threadgroup memory).
   Fused is now faster than unfused on every model on Metal, and level
   with it on the CPU.
 - **Measure like a skeptic.**
@@ -213,13 +226,14 @@ See [docs/tuning.md](docs/tuning.md).
     A run on a busy machine is marked provisional.
   - CPU numbers pool five fresh processes so that one unlucky thread
     placement can't decide a median.
-  - Baselines get their fastest configuration, for example PyTorch's fused
-    attention.
+  - Baselines run as shipped: ONNX Runtime with all graph optimizations,
+    PyTorch eager with its fused attention. Neither gets extra tuning, and
+    PyTorch is not run through `torch.compile`.
 
 ## Testing
 
-`make check` runs ruff, `mypy --strict` and pytest (1,374 tests, about a
-minute and a half).
+`make check` runs ruff, `mypy --strict` and pytest (1,374 tests, a couple
+of minutes).
 - Operators and their loop-IR definitions are tested against their NumPy
   references. Generated C and Metal kernels are tested against the
   interpreter or NumPy, including edge tiles and odd shapes.
@@ -232,7 +246,9 @@ minute and a half).
   graph pipeline against ONNX Runtime, lowers and schedules every group,
   and lowers every ablation. The benchmarks check every compiled model's
   outputs against ONNX Runtime.
-- CI runs the suite on Ubuntu (the portable C target) and macOS.
+- CI runs the suite on Ubuntu (the portable C target) and macOS (NEON and
+  Metal). GitHub's macOS runners have no SME, so the 90 SME tests skip
+  there and run only on an M4.
 
 ## Repository layout
 
@@ -266,7 +282,7 @@ between packages. Each package has its own document with measurements.
   convolution shapes. The whole model is still faster than PyTorch's
   (11.52 against 13.18 ms), but the convolution kernels have room to
   improve. Large square GEMMs and GPT-2's vocabulary projection are slower
-  than Accelerate (0.71x and 0.66x).
+  than Accelerate (0.71x at 2048³, 0.66x on the projection).
 - **Thread placement on the CPU.** macOS sometimes keeps one SME worker on
   an efficiency core for a whole process, which then runs on three
   threads: ResNet-50 takes about 15.5 ms instead of 12. This is pooled out
